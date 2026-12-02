@@ -51,11 +51,12 @@ def tree_entries(repo, paths):
     return entries
 
 
-CHUNK_BYTES = 20 * 1024 * 1024
+# 20 MB chunks drew a 504 from GitHub on 2026-12-02; 8 MB stays well under it.
+CHUNK_BYTES = 8 * 1024 * 1024
 
 
 def graphql_commits(repo, branch, message, paths):
-    """createCommitOnBranch, in chunks of about 20 MB of file content.
+    """createCommitOnBranch, in chunks of about 8 MB of file content.
 
     GitHub signs these for a personal token too (the Git Database API does
     so only for an app token such as GITHUB_TOKEN). Use this mode when the
@@ -83,13 +84,19 @@ def graphql_commits(repo, branch, message, paths):
                 deletions.append({"path": path})
         headline = message if len(chunks) == 1 else f"{message} ({number}/{len(chunks)})"
         for attempt in range(1, 6):
-            head = call("GET", f"/repos/{repo}/git/ref/heads/{branch}")["object"]["sha"]
-            result = call("POST", "/graphql", {"query": query, "variables": {"input": {
-                "branch": {"repositoryNameWithOwner": repo, "branchName": branch},
-                "expectedHeadOid": head,
-                "message": {"headline": headline},
-                "fileChanges": {"additions": additions, "deletions": deletions},
-            }}})
+            try:
+                head = call("GET", f"/repos/{repo}/git/ref/heads/{branch}")["object"]["sha"]
+                result = call("POST", "/graphql", {"query": query, "variables": {"input": {
+                    "branch": {"repositoryNameWithOwner": repo, "branchName": branch},
+                    "expectedHeadOid": head,
+                    "message": {"headline": headline},
+                    "fileChanges": {"additions": additions, "deletions": deletions},
+                }}})
+            except urllib.error.HTTPError as error:
+                # A 5xx (a 504 on a large chunk) is GitHub being slow, not a refusal.
+                if error.code < 500:
+                    raise
+                result = {"errors": f"HTTP {error.code}"}
             commit = ((result.get("data") or {}).get("createCommitOnBranch") or {}).get("commit")
             if commit:
                 print(commit["oid"])
