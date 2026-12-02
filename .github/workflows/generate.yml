@@ -500,31 +500,17 @@ jobs:
             cp "$MANIFEST_TMP" "$MANIFEST_DEST"
           fi
 
+          # Through createCommitOnBranch, so GitHub signs it (the journal site
+          # requires signed commits). Only the files this run changed are sent,
+          # in chunks; a commit that landed on the journal site meanwhile is kept.
           cd journal-site
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add site/public/audio/
-          if git diff --cached --quiet; then
+          git add -A site/public/audio/
+          mapfile -t files < <(git diff --cached --name-only HEAD -- site/public/audio/)
+          if [ "${#files[@]}" -eq 0 ]; then
             echo "No VTT changes to deploy"
             exit 0
           fi
-          git commit -m "chore: update audio VTTs from CI generation"
-
-          # Push with retry-on-conflict. Concurrency:cancel-in-progress on
-          # this workflow prevents simultaneous runs, but a push to the
-          # journal site by an unrelated workflow (deploy, docs) between
-          # our clone and push can still non-fast-forward. Rebase and
-          # retry a few times before giving up.
-          for attempt in 1 2 3 4 5; do
-            if git push; then
-              echo "Pushed on attempt $attempt"
-              exit 0
-            fi
-            echo "Push rejected on attempt $attempt — pulling with rebase"
-            git pull --rebase --autostash origin master || true
-            sleep $((attempt * 2))
-          done
-          echo "::error::Failed to push VTTs to journal site after 5 attempts"
-          exit 1
+          GITHUB_TOKEN="$GH_TOKEN" API_COMMIT_MODE=graphql python3 ../scripts/api-commit.py \
+            NoMercy-Entertainment/shipping-in-the-dark master "chore: update audio VTTs from CI generation" "${files[@]}"
         env:
           GH_TOKEN: ${{ secrets.PAT }}
